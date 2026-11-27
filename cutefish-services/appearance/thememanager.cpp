@@ -64,7 +64,8 @@ static std::string extractMatugenPrimaryHex(const std::string &wallpaperPath, bo
         return {};
     }
 
-    const std::string modeKey = darkMode ? "\"dark\"" : "\"light\"";
+    (void)darkMode;
+    const std::string modeKey = "\"dark\"";
     const size_t modePos = json.find(modeKey, primaryPos);
     if (modePos == std::string::npos)
         return {};
