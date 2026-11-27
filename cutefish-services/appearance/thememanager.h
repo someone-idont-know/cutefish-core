@@ -80,6 +80,15 @@ public:
     int accentColor();
     void setAccentColor(int accentColor);
 
+    std::string customAccentColor() const;
+    void setCustomAccentColor(const std::string &color);
+
+    bool autoAccentFromWallpaper() const;
+    void setAutoAccentFromWallpaper(bool enabled);
+
+    bool tintedIcons() const;
+    void setTintedIcons(bool enabled);
+
     std::string cursorTheme() const;
     void setCursorTheme(const std::string &theme);
 
@@ -100,6 +109,7 @@ public:
 
 private:
     FontConfig fontConfig();
+    void updateAccentFromWallpaper();
     template<typename... Args>
     void emitSignal(const std::string &name, const Args &...args);
     template<typename T>
@@ -118,6 +128,9 @@ private:
     bool m_reduceTransparency = false;
     bool m_coloredWindowControls = false;
     int m_accentColor = 0;
+    std::string m_customAccentColor;
+    bool m_autoAccentFromWallpaper = false;
+    bool m_tintedIcons = false;
 
     std::string m_cursorTheme;
     int m_cursorSize = 24;

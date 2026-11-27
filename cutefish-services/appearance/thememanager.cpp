@@ -9,11 +9,74 @@
 #include "wallpapermanager.h"
 
 #include <algorithm>
+#include <array>
+#include <cstdio>
+#include <fstream>
 
 #include "common/language_environment.h"
 #include "cutefish/powerprofiles/power_profiles.h"
 
 using namespace cutefish::base;
+
+
+static void appendTintLog(const std::string &msg)
+{
+    std::ofstream out("/home/someone/.cache/cutefish-tint.log", std::ios::app);
+    if (out.is_open())
+        out << msg << "\n";
+}
+
+static std::string shellQuoteSingle(const std::string &s)
+{
+    std::string out = "'";
+    for (char c : s) {
+        if (c == '\'')
+            out += "'\\''";
+        else
+            out += c;
+    }
+    out += "'";
+    return out;
+}
+
+static std::string extractMatugenPrimaryHex(const std::string &wallpaperPath, bool darkMode)
+{
+    if (wallpaperPath.empty())
+        return {};
+
+    const std::string cmd = "matugen image " + shellQuoteSingle(wallpaperPath)
+            + " --json hex --source-color-index 0 2>/dev/null";
+    FILE *pipe = popen(cmd.c_str(), "r");
+    if (!pipe) {
+        appendTintLog("[matugen] popen failed for: " + wallpaperPath);
+        return {};
+    }
+
+    std::string json;
+    std::array<char, 4096> buf{};
+    while (size_t n = fread(buf.data(), 1, buf.size(), pipe))
+        json.append(buf.data(), n);
+    pclose(pipe);
+
+    const size_t primaryPos = json.find("\"primary\"");
+    if (primaryPos == std::string::npos) {
+        appendTintLog("[matugen] no primary key in output for: " + wallpaperPath);
+        return {};
+    }
+
+    const std::string modeKey = darkMode ? "\"dark\"" : "\"light\"";
+    const size_t modePos = json.find(modeKey, primaryPos);
+    if (modePos == std::string::npos)
+        return {};
+
+    const size_t hashPos = json.find('#', modePos);
+    if (hashPos == std::string::npos || hashPos + 7 > json.size())
+        return {};
+
+    const std::string hex = json.substr(hashPos, 7);
+    appendTintLog("[matugen] extracted " + hex + " (" + modeKey + ") from " + wallpaperPath);
+    return hex;
+}
 
 static const std::string s_systemFontName = "Appearance/Font";
 static const std::string s_systemFixedFontName = "Appearance/FixedFont";
@@ -28,6 +91,8 @@ ThemeManager::ThemeManager(Settings &settings, dbus::Connection *session, dbus::
     WallpaperManager &wallpapers = *m_wallpaperManager;
     m_subscriptions.push_back(wallpapers.wallpaperChanged.connect([this](const std::string &path) {
         emitSignal("wallpaperChanged", path);
+        if (m_autoAccentFromWallpaper)
+            updateAccentFromWallpaper();
     }));
     m_subscriptions.push_back(wallpapers.userWallpapersChanged.connect([this] {
         emitSignal("userWallpapersChanged");
@@ -50,6 +115,9 @@ ThemeManager::ThemeManager(Settings &settings, dbus::Connection *session, dbus::
     m_reduceTransparency = m_settings.boolValue("Appearance/ReduceTransparency", false);
     m_coloredWindowControls = m_settings.boolValue("Appearance/ColoredWindowControls", false);
     m_accentColor = int(m_settings.intValue("Appearance/AccentColor", 0));
+    m_customAccentColor = m_settings.stringValue("Appearance/CustomAccentColor", "");
+    m_autoAccentFromWallpaper = m_settings.boolValue("Appearance/AutoAccentFromWallpaper", false);
+    m_tintedIcons = m_settings.boolValue("Appearance/TintedIcons", false);
     m_cursorTheme = m_settings.stringValue("Appearance/CursorTheme", "default");
     m_cursorSize = int(m_settings.intValue("Appearance/CursorSize", 24));
     m_iconTheme = m_settings.stringValue("Appearance/IconTheme", "Cutefish");
@@ -75,6 +143,8 @@ ThemeManager::ThemeManager(Settings &settings, dbus::Connection *session, dbus::
     m_subscriptions.push_back(m_darkMode->enabledChanged.connect([this](bool darkMode) {
         updateGtk3Config();
         emitSignal("darkModeChanged", darkMode);
+        if (m_autoAccentFromWallpaper)
+            updateAccentFromWallpaper();
     }));
     m_subscriptions.push_back(m_darkMode->scheduleChanged.connect([this](int schedule) {
         emitSignal("darkModeScheduleChanged", int32_t(schedule));
@@ -121,6 +191,9 @@ bool ThemeManager::publish()
     o.addMethod("wallpaperFolderImages", [this](const std::string &value) { return wallpaperFolderImages(value); },
                 {{"path"}, {"images"}});
     o.addMethod("setAccentColor", [this](int32_t value) { setAccentColor(value); }, {{"accentColor"}, {}});
+    o.addMethod("setCustomAccentColor", [this](const std::string &value) { setCustomAccentColor(value); }, {{"color"}, {}});
+    o.addMethod("setAutoAccentFromWallpaper", [this](bool value) { setAutoAccentFromWallpaper(value); }, {{"enabled"}, {}});
+    o.addMethod("setTintedIcons", [this](bool value) { setTintedIcons(value); }, {{"enabled"}, {}});
     o.addMethod("setBackgroundColor", [this](const std::string &value) { setBackgroundColor(value); },
                 {{"color"}, {}});
     o.addMethod("setBackgroundType", [this](int32_t value) { setBackgroundType(value); }, {{"type"}, {}});
@@ -144,6 +217,9 @@ bool ThemeManager::publish()
     o.addProperty("userWallpapers", [this] { return userWallpapers(); });
     o.addProperty("wallpaperFolders", [this] { return wallpaperFolders(); });
     o.addProperty("accentColor", [this] { return int32_t(accentColor()); });
+    o.addProperty("customAccentColor", [this] { return customAccentColor(); });
+    o.addProperty("autoAccentFromWallpaper", [this] { return autoAccentFromWallpaper(); });
+    o.addProperty("tintedIcons", [this] { return tintedIcons(); });
     o.addProperty("backgroundType", [this] { return int32_t(backgroundType()); });
     o.addProperty("backgroundColor", [this] { return backgroundColor(); });
     o.addProperty("cursorTheme", [this] { return cursorTheme(); });
@@ -160,6 +236,9 @@ bool ThemeManager::publish()
     o.addSignal("reduceTransparencyChanged", "b");
     o.addSignal("coloredWindowControlsChanged", "b");
     o.addSignal("accentColorChanged", "i");
+    o.addSignal("customAccentColorChanged", "s");
+    o.addSignal("autoAccentFromWallpaperChanged", "b");
+    o.addSignal("tintedIconsChanged", "b");
     o.addSignal("backgroundTypeChanged", "");
     o.addSignal("backgroundColorChanged", "");
     o.addSignal("cursorThemeChanged", "");
@@ -260,6 +339,9 @@ int ThemeManager::accentColor()
 
 void ThemeManager::setAccentColor(int accentColor)
 {
+    if (!m_customAccentColor.empty())
+        setCustomAccentColor("");
+
     if (m_accentColor == accentColor)
         return;
 
@@ -268,6 +350,62 @@ void ThemeManager::setAccentColor(int accentColor)
 
     emitSignal("accentColorChanged", int32_t(m_accentColor));
 }
+
+std::string ThemeManager::customAccentColor() const
+{
+    return m_customAccentColor;
+}
+
+void ThemeManager::setCustomAccentColor(const std::string &color)
+{
+    if (m_customAccentColor == color)
+        return;
+
+    m_customAccentColor = color;
+    write("CustomAccentColor", m_customAccentColor);
+    emitSignal("customAccentColorChanged", m_customAccentColor);
+}
+
+bool ThemeManager::autoAccentFromWallpaper() const
+{
+    return m_autoAccentFromWallpaper;
+}
+
+void ThemeManager::setAutoAccentFromWallpaper(bool enabled)
+{
+    if (m_autoAccentFromWallpaper == enabled)
+        return;
+
+    m_autoAccentFromWallpaper = enabled;
+    write("AutoAccentFromWallpaper", m_autoAccentFromWallpaper);
+    emitSignal("autoAccentFromWallpaperChanged", m_autoAccentFromWallpaper);
+
+    if (m_autoAccentFromWallpaper)
+        updateAccentFromWallpaper();
+}
+
+bool ThemeManager::tintedIcons() const
+{
+    return m_tintedIcons;
+}
+
+void ThemeManager::setTintedIcons(bool enabled)
+{
+    if (m_tintedIcons == enabled)
+        return;
+
+    m_tintedIcons = enabled;
+    write("TintedIcons", m_tintedIcons);
+    emitSignal("tintedIconsChanged", m_tintedIcons);
+}
+
+void ThemeManager::updateAccentFromWallpaper()
+{
+    const std::string hex = extractMatugenPrimaryHex(wallpaper(), isDarkMode());
+    if (!hex.empty())
+        setCustomAccentColor(hex);
+}
+
 
 std::string ThemeManager::cursorTheme() const
 {

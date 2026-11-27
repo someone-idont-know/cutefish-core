@@ -4,6 +4,7 @@
 #include "processmanager.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <chrono>
 #include <climits>
 #include <cstdlib>
@@ -38,7 +39,12 @@ using namespace std::chrono_literals;
 using cutefish::i18n::format;
 using cutefish::i18n::tr;
 
-static constexpr char kCompositor[] = "/usr/bin/cutefish-compositor";
+static const char* compositorBinary()
+{
+    if (const char* env = std::getenv("CUTEFISH_COMPOSITOR_BIN"); env && *env)
+        return env;
+    return "/usr/bin/cutefish-compositor";
+}
 
 struct Publisher
 {
@@ -153,7 +159,7 @@ void ProcessManager::start()
         stopShellAndDaemons();
         base::EventLoop::current()->quit(code);
     };
-    m_compositorProcess->start(kCompositor, m_waylandSocket, m_controlSocket, 15000,
+    m_compositorProcess->start(compositorBinary(), m_waylandSocket, m_controlSocket, 15000,
                                m_xwaylandEnvironment->readinessFile());
 }
 
